@@ -1,0 +1,18 @@
+Riskonacci es una app gratuita de planning poker para equipos ágiles y lean, con un mazo de Riesgo única junto a las estimaciones habituales en story points, algo que casi ninguna otra app de planning poker ofrece.
+
+🃏 VARIOS MAZOS
+Elige Fibonacci, Estándar, tallas de camiseta o el mazo de Riesgo propio (Ninguno → Bajo → Medio → Alto → Crítico), con sus propios colores e iconos.
+
+🎯 PROBABILIDAD × IMPACTO
+Con el mazo de Riesgo también puedes estimar en dos rondas (primero la probabilidad, luego el impacto): el resultado se combina automáticamente en una matriz de riesgo 5×5 clara (verde → rojo), con el voto de cada persona como un punto.
+
+👥 JUEGA EN EQUIPO, TAMBIÉN ENTRE PLATAFORMAS
+El anfitrión comparte un código de sala corto de 5 caracteres y los participantes se unen con él; funciona con dispositivos Android e iPhone en la misma sala.
+
+🌍 MULTILINGÜE
+Disponible en 10 idiomas: neerlandés, inglés, alemán, francés, español, italiano, portugués, japonés, coreano y chino.
+
+💶 GRATIS
+Sin suscripción ni muro de pago. Hay un frasco de propinas voluntario para quien quiera apoyar el proyecto.
+
+Idea propuesta por Oscar Sarruco.
