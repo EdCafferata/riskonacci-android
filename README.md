@@ -2,7 +2,11 @@
 
 🔒 Laatste security check: 2026-12-05 21:01 CET
 
+[![Get it on Google Play](https://img.shields.io/badge/Google%20Play-live%20🟢-brightgreen)](https://play.google.com/store/apps/details?id=info.cafferata.riskonacci)
+
 Android port of [Riskonacci](https://github.com/EdCafferata/riskonacci), a free planning-poker app with a built-in **Risk** card type (None → Low → Medium → High → Critical) alongside Fibonacci, Standard, and T-Shirt-size decks — plus a Likelihood × Impact two-round mode that combines into a 5×5 risk matrix.
+
+🟢 **Live on Google Play**: https://play.google.com/store/apps/details?id=info.cafferata.riskonacci
 
 Native Kotlin + Jetpack Compose, not a cross-platform framework — mirrors the iOS app's models and screens 1:1 where the platforms allow it.
 
