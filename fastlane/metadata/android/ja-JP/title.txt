@@ -1,1 +1,1 @@
-Riskonacci
+Riskonacci: Planning Poker
