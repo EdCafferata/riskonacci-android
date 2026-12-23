@@ -43,4 +43,5 @@
     <string name="state_connecting">Connexion…</string>
     <string name="error_connect_failed_title">Échec de la connexion</string>
     <string name="error_connect_failed_message">Vérifiez votre connexion Internet et réessayez.</string>
+    <string name="error_room_not_found_message">Salle introuvable. Vérifiez le code et réessayez.</string>
 </resources>

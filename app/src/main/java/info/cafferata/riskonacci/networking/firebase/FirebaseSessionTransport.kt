@@ -2,11 +2,16 @@ package info.cafferata.riskonacci.networking.firebase
 
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentReference
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.Source
 import info.cafferata.riskonacci.model.Deck
+import info.cafferata.riskonacci.networking.ConnectFailure
 import info.cafferata.riskonacci.networking.SessionMessage
 import info.cafferata.riskonacci.networking.SessionTransport
+import info.cafferata.riskonacci.viewmodel.VoteState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -60,14 +65,16 @@ class FirebaseSessionTransport : SessionTransport {
     private var knownTwoRoundsEnabled: Boolean? = null
     private var knownEpoch: Int? = null
     private var knownIsRevealed: Boolean? = null
-    private val lastSeenVote = mutableMapOf<String, String>()
+    private var latestVotes: List<FirebaseVoteDocument> = emptyList()
+    private var isStopped = false
 
     override var onReceive: ((SessionMessage, String) -> Unit)? = null
     override var onPeerConnected: ((String, String) -> Unit)? = null
     override var onPeerDisconnected: ((String) -> Unit)? = null
     override var onLocalParticipantReady: ((String) -> Unit)? = null
     override var onConnected: (() -> Unit)? = null
-    override var onConnectFailed: (() -> Unit)? = null
+    override var onConnectFailed: ((ConnectFailure) -> Unit)? = null
+    override var onVotesChanged: ((Map<String, VoteState>) -> Unit)? = null
 
     /** Gated on `hasReceivedInitialRoster` so a just-joined device doesn't
      * briefly see only itself and wrongly conclude it's the sole (and
@@ -78,18 +85,17 @@ class FirebaseSessionTransport : SessionTransport {
 
     private val roomRef: DocumentReference get() = db.collection(FirebaseRoomDocument.COLLECTION).document(roomId)
 
+    private val ownParticipantRef: DocumentReference
+        get() = roomRef.collection(FirebaseParticipantDocument.COLLECTION).document(localParticipantId)
+
     override fun startHosting(roomId: String, nickname: String) {
         this.roomId = roomId
         localNickname = nickname
         scope.launch {
             if (!ensureSignedIn()) return@launch
-            activeParticipants[localParticipantId] = Date()
-            runCatching {
-                roomRef.set(FirebaseRoomDocument(hostId = localParticipantId, deckRaw = Deck.RISK.rawValue, twoRoundsEnabled = true)).await()
-            }
-            upsertOwnParticipantDocument()
-            startListening()
-            startHeartbeat()
+            val room = FirebaseRoomDocument(hostId = localParticipantId, deckRaw = Deck.RISK.rawValue, twoRoundsEnabled = true)
+            if (runCatching { roomRef.set(room).await() }.isFailure) return@launch fail(ConnectFailure.NO_CONNECTION)
+            enterRoom()
         }
     }
 
@@ -98,18 +104,32 @@ class FirebaseSessionTransport : SessionTransport {
         localNickname = nickname
         scope.launch {
             if (!ensureSignedIn()) return@launch
-            activeParticipants[localParticipantId] = Date()
-            upsertOwnParticipantDocument()
-            startListening()
-            startHeartbeat()
+            // SERVER: a cached copy says nothing about whether the room exists.
+            val room = runCatching { roomRef.get(Source.SERVER).await() }.getOrNull()
+                ?: return@launch fail(ConnectFailure.NO_CONNECTION)
+            if (!room.exists()) return@launch fail(ConnectFailure.ROOM_NOT_FOUND)
+            enterRoom()
         }
     }
 
-    override fun send(message: SessionMessage) {
-        scope.launch { handleSend(message) }
+    /** The participant document has to be on the server before listening:
+     * the security rules only let a participant write the room. */
+    private suspend fun enterRoom() {
+        if (isStopped) return
+        activeParticipants[localParticipantId] = Date()
+        val doc = FirebaseParticipantDocument(nickname = localNickname)
+        if (runCatching { ownParticipantRef.set(doc).await() }.isFailure) return fail(ConnectFailure.NO_CONNECTION)
+        if (isStopped) return
+        startListening()
+        startHeartbeat()
+    }
+
+    private fun fail(failure: ConnectFailure) {
+        if (!isStopped) onConnectFailed?.invoke(failure)
     }
 
     override fun stop() {
+        isStopped = true
         roomListener?.remove()
         participantsListener?.remove()
         votesListener?.remove()
@@ -118,6 +138,11 @@ class FirebaseSessionTransport : SessionTransport {
         participantsListener = null
         votesListener = null
         heartbeatJob = null
+
+        activeParticipants.clear()
+        hasReceivedInitialRoster = false
+        // Not signed in yet: nothing was written, and an empty document id is invalid.
+        if (localParticipantId.isEmpty()) return
 
         val capturedRoomRef = roomRef
         val participantId = localParticipantId
@@ -132,9 +157,6 @@ class FirebaseSessionTransport : SessionTransport {
                 }
             }
         }
-        activeParticipants.clear()
-        hasReceivedInitialRoster = false
-        hasSignaledConnected = false
     }
 
     // MARK: Auth
@@ -143,69 +165,60 @@ class FirebaseSessionTransport : SessionTransport {
      * (no network) it fires [onConnectFailed] and returns false so the
      * caller bails out instead of writing documents with an empty id. */
     private suspend fun ensureSignedIn(): Boolean {
-        val currentUser = FirebaseAuth.getInstance().currentUser
-        if (currentUser != null) {
-            localParticipantId = currentUser.uid
-            onLocalParticipantReady?.invoke(localParticipantId)
-            return true
-        }
-        val uid = runCatching { FirebaseAuth.getInstance().signInAnonymously().await() }
-            .getOrNull()?.user?.uid
+        val uid = FirebaseAuth.getInstance().currentUser?.uid
+            ?: runCatching { FirebaseAuth.getInstance().signInAnonymously().await() }.getOrNull()?.user?.uid
         if (uid.isNullOrEmpty()) {
-            onConnectFailed?.invoke()
+            fail(ConnectFailure.NO_CONNECTION)
             return false
         }
         localParticipantId = uid
-        onLocalParticipantReady?.invoke(localParticipantId)
+        if (isStopped) return false
+        onLocalParticipantReady?.invoke(uid)
         return true
     }
 
     // MARK: Sending
 
-    private suspend fun handleSend(message: SessionMessage) {
+    override fun send(message: SessionMessage) {
+        if (localParticipantId.isEmpty()) return
         when (message) {
             is SessionMessage.Hello, is SessionMessage.Roster -> Unit // identity/roster travel via Participant documents
 
-            is SessionMessage.DeckChanged -> mutateRoom { it.copy(deckRaw = message.deck.rawValue) }
+            is SessionMessage.DeckChanged -> updateRoom("deckRaw" to message.deck.rawValue)
 
-            is SessionMessage.SettingsChanged -> mutateRoom { it.copy(twoRoundsEnabled = message.twoRoundsEnabled) }
+            is SessionMessage.SettingsChanged -> updateRoom("twoRoundsEnabled" to message.twoRoundsEnabled)
 
-            is SessionMessage.Reset -> mutateRoom { it.copy(epoch = it.epoch + 1, isRevealed = false) }
+            is SessionMessage.Reset -> updateRoom("epoch" to FieldValue.increment(1), "isRevealed" to false)
 
-            is SessionMessage.Reveal -> mutateRoom { it.copy(isRevealed = true) }
+            is SessionMessage.Reveal -> updateRoom("isRevealed" to true)
 
             is SessionMessage.Vote -> {
                 if (message.participantId != localParticipantId) return
                 val epoch = knownEpoch ?: return
                 val roundKey = FirebaseVoteDocument.RoundKey.from(message.round)
-                val doc = FirebaseVoteDocument(participantId = message.participantId, roundKey = roundKey.wireValue, cardLabel = message.cardLabel, epoch = epoch)
-                runCatching { voteRef(message.participantId, roundKey).set(doc).await() }
+                voteRef(message.participantId, roundKey).set(
+                    FirebaseVoteDocument(participantId = message.participantId, roundKey = roundKey.wireValue, cardLabel = message.cardLabel, epoch = epoch),
+                )
             }
 
             is SessionMessage.ClearVote -> {
                 if (message.participantId != localParticipantId) return
-                for (key in FirebaseVoteDocument.RoundKey.entries) {
-                    runCatching { voteRef(message.participantId, key).delete().await() }
-                }
+                for (key in FirebaseVoteDocument.RoundKey.entries) voteRef(message.participantId, key).delete()
             }
 
             is SessionMessage.ClearRoundVote -> {
                 if (message.participantId != localParticipantId) return
-                runCatching { voteRef(message.participantId, FirebaseVoteDocument.RoundKey.from(message.round)).delete().await() }
+                voteRef(message.participantId, FirebaseVoteDocument.RoundKey.from(message.round)).delete()
             }
         }
     }
 
-    /** Fetches the current room document, applies `change`, and writes it
-     * back. Only meant to be called by whoever currently believes it's
-     * host; a permission failure (not a current participant) or a
-     * transient network error is silently dropped rather than fatal. */
-    private suspend fun mutateRoom(change: (FirebaseRoomDocument) -> FirebaseRoomDocument) {
+    /** Writes only the given fields. Rewriting the whole document would let
+     * a heartbeat or a second change undo a reveal or reset made meanwhile.
+     * Only the host writes; a failed write is dropped rather than fatal. */
+    private fun updateRoom(vararg fields: Pair<String, Any>) {
         if (!computedLocalIsHost) return
-        val snapshot = runCatching { roomRef.get().await() }.getOrNull() ?: return
-        val current = runCatching { snapshot.toObject(FirebaseRoomDocument::class.java) }.getOrNull() ?: return
-        val updated = change(current).copy(hostId = localParticipantId, hostHeartbeatAt = Date())
-        runCatching { roomRef.set(updated).await() }
+        roomRef.update(mapOf(*fields, "hostID" to localParticipantId, "hostHeartbeatAt" to Date()))
     }
 
     private fun voteRef(participantId: String, roundKey: FirebaseVoteDocument.RoundKey): DocumentReference =
@@ -220,14 +233,14 @@ class FirebaseSessionTransport : SessionTransport {
         }
 
         participantsListener = roomRef.collection(FirebaseParticipantDocument.COLLECTION)
-            .addSnapshotListener { snapshot, _ ->
+            .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, _ ->
                 if (snapshot == null) return@addSnapshotListener
                 val seen = mutableMapOf<String, Pair<Date, String>>()
                 for (doc in snapshot.documents) {
                     val participant = doc.toObject(FirebaseParticipantDocument::class.java) ?: continue
                     seen[doc.id] = participant.lastSeen to participant.nickname
                 }
-                handleParticipantsUpdate(seen)
+                handleParticipantsUpdate(seen, isFromServer = !snapshot.metadata.isFromCache)
             }
 
         votesListener = roomRef.collection(FirebaseVoteDocument.COLLECTION)
@@ -239,6 +252,7 @@ class FirebaseSessionTransport : SessionTransport {
     }
 
     private fun handleRoomUpdate(room: FirebaseRoomDocument) {
+        if (isStopped) return
         if (knownDeckRaw != room.deckRaw) {
             knownDeckRaw = room.deckRaw
             Deck.fromRawValue(room.deckRaw)?.let { onReceive?.invoke(SessionMessage.DeckChanged(it), room.hostId) }
@@ -247,31 +261,29 @@ class FirebaseSessionTransport : SessionTransport {
             knownTwoRoundsEnabled = room.twoRoundsEnabled
             onReceive?.invoke(SessionMessage.SettingsChanged(room.twoRoundsEnabled), room.hostId)
         }
-        val previousEpoch = knownEpoch
-        if (previousEpoch != null && previousEpoch != room.epoch) {
+        val isNewRound = knownEpoch != null && knownEpoch != room.epoch
+        if (isNewRound) {
             onReceive?.invoke(SessionMessage.Reset, room.hostId)
         }
         knownEpoch = room.epoch
-        if (knownIsRevealed != room.isRevealed) {
+        publishVotes()
+        if (isNewRound || knownIsRevealed != room.isRevealed) {
             knownIsRevealed = room.isRevealed
             if (room.isRevealed) {
                 onReceive?.invoke(SessionMessage.Reveal, room.hostId)
             }
         }
+        signalConnectedIfReady()
     }
 
-    private fun handleParticipantsUpdate(seen: Map<String, Pair<Date, String>>) {
+    private fun handleParticipantsUpdate(seen: Map<String, Pair<Date, String>>, isFromServer: Boolean) {
+        if (isStopped) return
+        // The cache may hold only our own document; electing a host from
+        // that would make every newcomer host for a moment.
+        if (!hasReceivedInitialRoster && !isFromServer) return
         hasReceivedInitialRoster = true
         val now = Date()
         val fresh = seen.filterValues { now.time - it.first.time < STALE_THRESHOLD_MS }
-
-        // First roster snapshot that includes our own participant document
-        // means a full write+read round-trip to the backend succeeded — the
-        // signal the UI waits on to leave the "connecting" state.
-        if (!hasSignaledConnected && fresh.containsKey(localParticipantId)) {
-            hasSignaledConnected = true
-            onConnected?.invoke()
-        }
 
         for ((id, value) in fresh) {
             if (!activeParticipants.containsKey(id)) {
@@ -292,21 +304,36 @@ class FirebaseSessionTransport : SessionTransport {
         for ((id, value) in fresh) {
             activeParticipants[id] = value.first
         }
+        publishVotes()
+        signalConnectedIfReady()
+    }
+
+    /** Needs both: without the roster there is no host, without the room's
+     * epoch a vote can't be sent. */
+    private fun signalConnectedIfReady() {
+        if (hasSignaledConnected || !hasReceivedInitialRoster || knownEpoch == null) return
+        hasSignaledConnected = true
+        onConnected?.invoke()
     }
 
     private fun handleVotesUpdate(votes: List<FirebaseVoteDocument>) {
-        val epoch = knownEpoch ?: return
-        for (vote in votes) {
+        latestVotes = votes
+        publishVotes()
+    }
+
+    /** Votes, room and roster arrive in any order, so this runs after each
+     * of them and always reports the full picture. */
+    private fun publishVotes() {
+        val epoch = knownEpoch
+        if (isStopped || epoch == null) return
+        val states = mutableMapOf<String, VoteState>()
+        for (vote in latestVotes) {
             if (vote.epoch != epoch || vote.participantId == localParticipantId) continue
-            // Epoch is part of the key so a vote for the same card cast
-            // again after a reset isn't mistaken for a stale duplicate of
-            // the previous round's vote and dropped.
-            val key = "${vote.participantId}_${vote.roundKey}_${vote.epoch}"
-            if (lastSeenVote[key] == vote.cardLabel) continue
-            lastSeenVote[key] = vote.cardLabel
-            val roundKey = FirebaseVoteDocument.RoundKey.from(vote.roundKey)
-            onReceive?.invoke(SessionMessage.Vote(vote.participantId, roundKey.round, vote.cardLabel), vote.participantId)
+            if (!activeParticipants.containsKey(vote.participantId)) continue
+            val roundKey = FirebaseVoteDocument.RoundKey.entries.firstOrNull { it.wireValue == vote.roundKey } ?: continue
+            states[vote.participantId] = (states[vote.participantId] ?: VoteState()).with(roundKey.round, vote.cardLabel)
         }
+        onVotesChanged?.invoke(states)
     }
 
     // MARK: Heartbeat
@@ -321,17 +348,10 @@ class FirebaseSessionTransport : SessionTransport {
         }
     }
 
-    private suspend fun sendHeartbeat() {
-        upsertOwnParticipantDocument()
+    private fun sendHeartbeat() {
+        ownParticipantRef.set(FirebaseParticipantDocument(nickname = localNickname))
         if (computedLocalIsHost) {
-            mutateRoom { it } // apply()-equivalent copy() always stamps hostId/hostHeartbeatAt
-        }
-    }
-
-    private suspend fun upsertOwnParticipantDocument() {
-        val doc = FirebaseParticipantDocument(nickname = localNickname)
-        runCatching {
-            roomRef.collection(FirebaseParticipantDocument.COLLECTION).document(localParticipantId).set(doc).await()
+            updateRoom() // always stamps hostID/hostHeartbeatAt
         }
     }
 }

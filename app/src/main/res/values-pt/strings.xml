@@ -43,4 +43,5 @@
     <string name="state_connecting">A ligar…</string>
     <string name="error_connect_failed_title">Não foi possível ligar</string>
     <string name="error_connect_failed_message">Verifica a tua ligação à Internet e tenta novamente.</string>
+    <string name="error_room_not_found_message">Sala não encontrada. Verifica o código e tenta novamente.</string>
 </resources>

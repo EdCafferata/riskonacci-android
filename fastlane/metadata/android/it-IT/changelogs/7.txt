@@ -1,0 +1,3 @@
+• Giocare insieme è più affidabile: voti, risultati e mazzi restano sincronizzati per tutti.
+• Messaggio chiaro se il codice stanza non esiste.
+• Il tuo voto sull'impatto non può più essere sovrascritto per errore.

@@ -43,4 +43,5 @@
     <string name="state_connecting">Verbinden…</string>
     <string name="error_connect_failed_title">Verbinden mislukt</string>
     <string name="error_connect_failed_message">Controleer je internetverbinding en probeer het opnieuw.</string>
+    <string name="error_room_not_found_message">Room niet gevonden. Controleer de code en probeer het opnieuw.</string>
 </resources>

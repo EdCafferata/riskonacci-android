@@ -31,6 +31,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import info.cafferata.riskonacci.R
+import info.cafferata.riskonacci.networking.ConnectFailure
 import info.cafferata.riskonacci.networking.RoomId
 import info.cafferata.riskonacci.viewmodel.ConnectionState
 import info.cafferata.riskonacci.viewmodel.MultiplayerRoomViewModel
@@ -50,7 +51,7 @@ fun RoomEntryScreen(room: MultiplayerRoomViewModel) {
         ConnectionState.IDLE -> EntryForm(room)
         ConnectionState.CONNECTING -> ConnectingView()
         ConnectionState.CONNECTED -> RoomScreen(room)
-        ConnectionState.FAILED -> ConnectionFailedView(onBack = { room.leave() })
+        ConnectionState.FAILED -> ConnectionFailedView(room.connectFailure, onBack = { room.leave() })
     }
 }
 
@@ -77,7 +78,7 @@ private fun ConnectingView() {
 /** Clear, recoverable error instead of a blank room that looks frozen
  * when the device has no connection. */
 @Composable
-private fun ConnectionFailedView(onBack: () -> Unit) {
+private fun ConnectionFailedView(failure: ConnectFailure, onBack: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize().widthIn(max = 480.dp).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -96,7 +97,12 @@ private fun ConnectionFailedView(onBack: () -> Unit) {
         )
         Spacer(Modifier.size(8.dp))
         Text(
-            stringResource(R.string.error_connect_failed_message),
+            stringResource(
+                when (failure) {
+                    ConnectFailure.NO_CONNECTION -> R.string.error_connect_failed_message
+                    ConnectFailure.ROOM_NOT_FOUND -> R.string.error_room_not_found_message
+                },
+            ),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,

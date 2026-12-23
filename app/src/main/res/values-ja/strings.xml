@@ -43,4 +43,5 @@
     <string name="state_connecting">接続中…</string>
     <string name="error_connect_failed_title">接続できませんでした</string>
     <string name="error_connect_failed_message">インターネット接続を確認して、もう一度お試しください。</string>
+    <string name="error_room_not_found_message">ルームが見つかりません。コードを確認して、もう一度お試しください。</string>
 </resources>

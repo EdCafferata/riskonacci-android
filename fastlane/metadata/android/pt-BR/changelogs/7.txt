@@ -1,0 +1,3 @@
+• Jogar em grupo está mais confiável: votos, resultados e baralhos ficam sincronizados para todos.
+• Mensagem clara quando o código da sala não existe.
+• Seu voto de impacto não pode mais ser sobrescrito por engano.

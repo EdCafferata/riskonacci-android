@@ -1,0 +1,3 @@
+• Gemeinsames Spielen ist zuverlässiger: Stimmen, Aufdecken und Kartensets bleiben bei allen gleich.
+• Klare Meldung, wenn ein Raumcode nicht existiert.
+• Deine Auswirkungs-Stimme kann nicht mehr versehentlich überschrieben werden.

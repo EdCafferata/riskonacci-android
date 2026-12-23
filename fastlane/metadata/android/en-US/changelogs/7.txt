@@ -1,0 +1,3 @@
+• Playing together is more reliable: votes, reveals and deck changes now stay in sync for everyone.
+• Clear message when a room code doesn't exist.
+• Your Impact vote can no longer be overwritten by accident.

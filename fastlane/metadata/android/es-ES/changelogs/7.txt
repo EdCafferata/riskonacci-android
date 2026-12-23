@@ -1,0 +1,3 @@
+• Jugar juntos es más fiable: votos, resultados y mazos se mantienen sincronizados para todos.
+• Mensaje claro si el código de sala no existe.
+• Tu voto de impacto ya no se puede sobrescribir por error.

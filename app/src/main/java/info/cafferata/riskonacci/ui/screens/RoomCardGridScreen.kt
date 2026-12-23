@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import info.cafferata.riskonacci.R
 import info.cafferata.riskonacci.model.Deck
 import info.cafferata.riskonacci.model.RiskAxis
+import info.cafferata.riskonacci.model.RiskRound
 import info.cafferata.riskonacci.viewmodel.MultiplayerRoomViewModel
 
 /**
@@ -35,32 +36,23 @@ import info.cafferata.riskonacci.viewmodel.MultiplayerRoomViewModel
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RoomCardGridScreen(room: MultiplayerRoomViewModel) {
-    val localId = room.localParticipantId
     val columnCount = if (room.selectedDeck == Deck.RISK) 1 else 2
     val cardHeight = if (columnCount == 1) 72.dp else 140.dp
 
-    val cards = if (room.isTwoRoundFlow && localId != null) {
-        val round = room.currentRound(localId) ?: info.cafferata.riskonacci.model.RiskRound.LIKELIHOOD
-        if (round == info.cafferata.riskonacci.model.RiskRound.LIKELIHOOD) RiskAxis.LIKELIHOOD.cards else RiskAxis.IMPACT.cards
-    } else {
-        room.selectedDeck.cards
+    val cards = room.localCards
+    val isLikelihood = room.localRound == RiskRound.LIKELIHOOD
+    val vote = room.votes[room.localParticipantId]
+
+    val localCardLabel = when {
+        !room.isTwoRoundFlow -> vote?.singleLabel
+        isLikelihood -> vote?.likelihoodLabel
+        else -> vote?.impactLabel
     }
 
-    val localCardLabel = localId?.let { id ->
-        val vote = room.votes[id]
-        if (!room.isTwoRoundFlow) {
-            vote?.singleLabel
-        } else {
-            val round = room.currentRound(id) ?: info.cafferata.riskonacci.model.RiskRound.LIKELIHOOD
-            if (round == info.cafferata.riskonacci.model.RiskRound.LIKELIHOOD) vote?.likelihoodLabel else vote?.impactLabel
-        }
-    }
-
-    val titleRes = if (room.isTwoRoundFlow && localId != null) {
-        val round = room.currentRound(localId) ?: info.cafferata.riskonacci.model.RiskRound.LIKELIHOOD
-        if (round == info.cafferata.riskonacci.model.RiskRound.LIKELIHOOD) RiskAxis.LIKELIHOOD.nameRes else RiskAxis.IMPACT.nameRes
-    } else {
-        room.selectedDeck.nameRes
+    val titleRes = when {
+        !room.isTwoRoundFlow -> room.selectedDeck.nameRes
+        isLikelihood -> RiskAxis.LIKELIHOOD.nameRes
+        else -> RiskAxis.IMPACT.nameRes
     }
 
     Column {

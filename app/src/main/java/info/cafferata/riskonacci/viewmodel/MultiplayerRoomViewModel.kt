@@ -12,7 +12,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import info.cafferata.riskonacci.model.Deck
 import info.cafferata.riskonacci.model.PokerCard
+import info.cafferata.riskonacci.model.RiskAxis
 import info.cafferata.riskonacci.model.RiskRound
+import info.cafferata.riskonacci.networking.ConnectFailure
 import info.cafferata.riskonacci.networking.RoomId
 import info.cafferata.riskonacci.networking.SessionMessage
 import info.cafferata.riskonacci.networking.SessionParticipant
@@ -23,10 +25,17 @@ import info.cafferata.riskonacci.networking.firebase.FirebaseSessionTransport
  * pick must not overwrite their Likelihood pick, since the combined
  * reveal needs both at once. */
 data class VoteState(
-    var likelihoodLabel: String? = null,
-    var impactLabel: String? = null,
-    var singleLabel: String? = null,
+    val likelihoodLabel: String? = null,
+    val impactLabel: String? = null,
+    val singleLabel: String? = null,
 ) {
+    /** A copy, never a change in place: Compose only redraws for a new value. */
+    fun with(round: RiskRound?, label: String?): VoteState = when (round) {
+        RiskRound.LIKELIHOOD -> copy(likelihoodLabel = label)
+        RiskRound.IMPACT -> copy(impactLabel = label)
+        null -> copy(singleLabel = label)
+    }
+
     val hasVoted: Boolean get() = singleLabel != null || likelihoodLabel != null || impactLabel != null
 }
 
@@ -52,6 +61,8 @@ class MultiplayerRoomViewModel : ViewModel() {
         private set
     var connectionState by mutableStateOf(ConnectionState.IDLE)
         private set
+    var connectFailure by mutableStateOf(ConnectFailure.NO_CONNECTION)
+        private set
 
     private var transport: SessionTransport? = null
     private var localNickname = ""
@@ -64,14 +75,17 @@ class MultiplayerRoomViewModel : ViewModel() {
         private const val CONNECT_TIMEOUT_MS = 15_000L
     }
 
-    val localParticipantId: String? get() = transport?.localParticipantId
+    /** Null until sign-in has completed. */
+    var localParticipantId by mutableStateOf<String?>(null)
+        private set
 
     /** Lexicographically smallest participant ID currently connected —
      * the same rule evaluated independently on every device, so they
      * always agree without needing to coordinate. */
     val hostId: String? get() = participants.map { it.id }.minOrNull()
 
-    val isHost: Boolean get() = hostId != null && hostId == localParticipantId
+    val isHost: Boolean
+        get() = connectionState == ConnectionState.CONNECTED && hostId != null && hostId == localParticipantId
 
     val isTwoRoundFlow: Boolean get() = selectedDeck == Deck.RISK && twoRoundsEnabled
 
@@ -82,33 +96,26 @@ class MultiplayerRoomViewModel : ViewModel() {
     }
 
     fun joinRoom(roomId: String, nickname: String) {
+        localNickname = nickname
         this.roomId = roomId
         startConnecting { it.join(roomId, nickname) }
     }
 
     /** Shared host/join setup: wire a fresh transport, kick off the
      * connection, and arm a timeout. The local participant is added later
-     * via [handleLocalParticipantReady] once sign-in resolves its real id —
-     * reading `localParticipantId` here would only ever see the empty
-     * placeholder, since sign-in is asynchronous. */
+     * via [handleLocalParticipantReady] once sign-in resolves its real id. */
     private fun startConnecting(begin: (SessionTransport) -> Unit) {
+        leave()
         connectionState = ConnectionState.CONNECTING
-        participants.clear()
-        votes.clear()
-        isRevealed = false
 
         val newTransport = FirebaseSessionTransport()
         wire(newTransport)
         transport = newTransport
         begin(newTransport)
 
-        connectTimeoutJob?.cancel()
         connectTimeoutJob = viewModelScope.launch {
             delay(CONNECT_TIMEOUT_MS)
-            if (connectionState == ConnectionState.CONNECTING) {
-                transport?.stop()
-                connectionState = ConnectionState.FAILED
-            }
+            if (connectionState == ConnectionState.CONNECTING) handleConnectFailed(ConnectFailure.NO_CONNECTION)
         }
     }
 
@@ -117,6 +124,7 @@ class MultiplayerRoomViewModel : ViewModel() {
         connectTimeoutJob = null
         transport?.stop()
         transport = null
+        localParticipantId = null
         participants.clear()
         votes.clear()
         isRevealed = false
@@ -158,29 +166,25 @@ class MultiplayerRoomViewModel : ViewModel() {
 
     // Voting (any participant)
 
-    /** The round the participant hasn't voted on yet, or null once both are done. */
-    fun currentRound(participantId: String): RiskRound? {
-        if (!isTwoRoundFlow) return null
-        val vote = votes[participantId]
-        if (vote?.likelihoodLabel == null) return RiskRound.LIKELIHOOD
-        if (vote.impactLabel == null) return RiskRound.IMPACT
-        return null
-    }
+    /** The round the local player is on. Stays on Impact once both are done,
+     * so the cards shown and the vote being changed are always the same round. */
+    val localRound: RiskRound
+        get() = if (votes[localParticipantId]?.likelihoodLabel == null) RiskRound.LIKELIHOOD else RiskRound.IMPACT
+
+    /** The cards the local player can pick from right now. */
+    val localCards: List<PokerCard>
+        get() = when {
+            !isTwoRoundFlow -> selectedDeck.cards
+            localRound == RiskRound.LIKELIHOOD -> RiskAxis.LIKELIHOOD.cards
+            else -> RiskAxis.IMPACT.cards
+        }
 
     fun pick(card: PokerCard) {
         val localId = localParticipantId ?: return
-        val state = votes[localId] ?: VoteState()
-        val round: RiskRound?
-
-        if (isTwoRoundFlow) {
-            round = if (state.likelihoodLabel == null) RiskRound.LIKELIHOOD else RiskRound.IMPACT
-            if (round == RiskRound.LIKELIHOOD) state.likelihoodLabel = card.label else state.impactLabel = card.label
-        } else {
-            round = null
-            state.singleLabel = card.label
-        }
-
-        votes[localId] = state
+        // The second check drops a late tap on a card from the previous round.
+        if (connectionState != ConnectionState.CONNECTED || localCards.none { it.label == card.label }) return
+        val round = if (isTwoRoundFlow) localRound else null
+        votes[localId] = (votes[localId] ?: VoteState()).with(round, card.label)
         transport?.send(SessionMessage.Vote(localId, round, card.label))
     }
 
@@ -199,17 +203,12 @@ class MultiplayerRoomViewModel : ViewModel() {
     fun goBack() {
         val localId = localParticipantId ?: return
         val state = votes[localId] ?: return
-        val round: RiskRound
-        if (state.impactLabel != null) {
-            state.impactLabel = null
-            round = RiskRound.IMPACT
-        } else if (state.likelihoodLabel != null) {
-            state.likelihoodLabel = null
-            round = RiskRound.LIKELIHOOD
-        } else {
-            return
+        val round = when {
+            state.impactLabel != null -> RiskRound.IMPACT
+            state.likelihoodLabel != null -> RiskRound.LIKELIHOOD
+            else -> return
         }
-        votes[localId] = state
+        votes[localId] = state.with(round, null)
         transport?.send(SessionMessage.ClearRoundVote(localId, round))
     }
 
@@ -221,14 +220,16 @@ class MultiplayerRoomViewModel : ViewModel() {
         transport.onReceive = { message, senderId -> handle(message, senderId) }
         transport.onLocalParticipantReady = { id -> handleLocalParticipantReady(id) }
         transport.onConnected = { handleConnected() }
-        transport.onConnectFailed = { handleConnectFailed() }
+        transport.onConnectFailed = { failure -> handleConnectFailed(failure) }
+        transport.onVotesChanged = { others -> handleVotesChanged(others) }
     }
 
     /** Sign-in resolved our real id — add ourselves to the roster now
      * (the placeholder couldn't be added earlier because the id was
      * still empty). */
     private fun handleLocalParticipantReady(id: String) {
-        if (id.isNotEmpty() && participants.none { it.id == id }) {
+        localParticipantId = id
+        if (participants.none { it.id == id }) {
             participants.add(SessionParticipant(id, localNickname))
         }
     }
@@ -239,25 +240,20 @@ class MultiplayerRoomViewModel : ViewModel() {
         connectionState = ConnectionState.CONNECTED
     }
 
-    private fun handleConnectFailed() {
-        connectTimeoutJob?.cancel()
-        connectTimeoutJob = null
-        transport?.stop()
+    private fun handleConnectFailed(failure: ConnectFailure) {
+        leave()
+        connectFailure = failure
         connectionState = ConnectionState.FAILED
     }
 
+    private fun handleVotesChanged(others: Map<String, VoteState>) {
+        votes.keys.toList().filter { it != localParticipantId && it !in others }.forEach { votes.remove(it) }
+        votes.putAll(others)
+    }
+
     private fun handlePeerConnected(id: String, nickname: String) {
-        connectionState = ConnectionState.CONNECTED
         if (participants.none { it.id == id }) {
             participants.add(SessionParticipant(id, nickname))
-        }
-        // Bring a newly-connected peer up to date on room state. Harmless
-        // if several existing members all do this — everyone converges on
-        // the same values — but only the (now newly re-evaluated) host
-        // bothers, to avoid a burst of redundant messages.
-        if (isHost) {
-            transport?.send(SessionMessage.DeckChanged(selectedDeck))
-            transport?.send(SessionMessage.SettingsChanged(twoRoundsEnabled))
         }
     }
 
@@ -268,32 +264,13 @@ class MultiplayerRoomViewModel : ViewModel() {
 
     private fun handle(message: SessionMessage, senderId: String) {
         when (message) {
-            is SessionMessage.Hello, is SessionMessage.Roster -> Unit // no longer used — everyone builds their own roster directly
+            is SessionMessage.Hello, is SessionMessage.Roster, is SessionMessage.Vote,
+            is SessionMessage.ClearVote, is SessionMessage.ClearRoundVote,
+            -> Unit // arrive as documents, see onPeerConnected/onVotesChanged
 
             is SessionMessage.DeckChanged -> selectedDeck = message.deck
 
             is SessionMessage.SettingsChanged -> twoRoundsEnabled = message.twoRoundsEnabled
-
-            is SessionMessage.Vote -> {
-                val state = votes[message.participantId] ?: VoteState()
-                when (message.round) {
-                    RiskRound.LIKELIHOOD -> state.likelihoodLabel = message.cardLabel
-                    RiskRound.IMPACT -> state.impactLabel = message.cardLabel
-                    null -> state.singleLabel = message.cardLabel
-                }
-                votes[message.participantId] = state
-            }
-
-            is SessionMessage.ClearVote -> votes.remove(message.participantId)
-
-            is SessionMessage.ClearRoundVote -> {
-                val state = votes[message.participantId] ?: VoteState()
-                when (message.round) {
-                    RiskRound.LIKELIHOOD -> state.likelihoodLabel = null
-                    RiskRound.IMPACT -> state.impactLabel = null
-                }
-                votes[message.participantId] = state
-            }
 
             SessionMessage.Reset -> {
                 votes.clear()

@@ -1,5 +1,9 @@
 package info.cafferata.riskonacci.networking
 
+import info.cafferata.riskonacci.viewmodel.VoteState
+
+enum class ConnectFailure { NO_CONNECTION, ROOM_NOT_FOUND }
+
 /**
  * Abstraction over "how devices in a room talk to each other." Firebase
  * is the only implementation (`FirebaseSessionTransport`) — same
@@ -17,15 +21,17 @@ interface SessionTransport {
      * synchronously (sign-in is asynchronous). */
     var onLocalParticipantReady: ((String) -> Unit)?
 
-    /** Fired the first time the room roster confirms our own presence —
-     * proof that reads and writes to the backend actually work. The UI
-     * uses this to move from "connecting" to "connected". */
+    /** Fired once the server has confirmed the room and the full roster.
+     * The UI uses this to move from "connecting" to "connected". */
     var onConnected: (() -> Unit)?
 
-    /** Fired when the transport can't reach the backend at all (no
-     * network, sign-in failed). Lets the UI show a clear error instead of
-     * an empty room that looks frozen. */
-    var onConnectFailed: (() -> Unit)?
+    /** Fired when the room can't be entered. Lets the UI show a clear
+     * error instead of an empty room that looks frozen. */
+    var onConnectFailed: ((ConnectFailure) -> Unit)?
+
+    /** Everyone else's votes in the current round — always the complete
+     * set, so late joiners, reconnects and withdrawn votes all converge. */
+    var onVotesChanged: ((Map<String, VoteState>) -> Unit)?
 
     /** Stable id for the local device's own participant. */
     val localParticipantId: String

@@ -43,4 +43,5 @@
     <string name="state_connecting">正在连接…</string>
     <string name="error_connect_failed_title">无法连接</string>
     <string name="error_connect_failed_message">请检查您的网络连接后重试。</string>
+    <string name="error_room_not_found_message">未找到房间。请检查代码后重试。</string>
 </resources>

@@ -1,0 +1,3 @@
+• Jouer ensemble est plus fiable : votes, révélations et jeux de cartes restent synchronisés pour tous.
+• Message clair si un code de salle n'existe pas.
+• Votre vote d'impact ne peut plus être écrasé par erreur.
