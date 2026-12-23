@@ -44,10 +44,9 @@ enum class ConnectionState { IDLE, CONNECTING, CONNECTED, FAILED }
 /**
  * Room state for a live multiplayer session, backed by Firebase — same
  * schema as the iOS app's `MultiplayerRoomViewModel.swift`, so a room
- * works across platforms. "Host" isn't a role assigned at connect time,
- * it's whoever currently has the lexicographically smallest participant
- * ID among everyone still present, recomputed independently by each
- * device from its own view of the participant list.
+ * works across platforms. The creator is host while present; if
+ * they disappear, every device already agrees on who's next (the rule
+ * lives in `FirebaseSessionTransport.hostId`).
  */
 class MultiplayerRoomViewModel : ViewModel() {
     var roomId by mutableStateOf("")
@@ -79,10 +78,9 @@ class MultiplayerRoomViewModel : ViewModel() {
     var localParticipantId by mutableStateOf<String?>(null)
         private set
 
-    /** Lexicographically smallest participant ID currently connected —
-     * the same rule evaluated independently on every device, so they
-     * always agree without needing to coordinate. */
-    val hostId: String? get() = participants.map { it.id }.minOrNull()
+    /** The creator while present, otherwise whoever took over. */
+    var hostId by mutableStateOf<String?>(null)
+        private set
 
     val isHost: Boolean
         get() = connectionState == ConnectionState.CONNECTED && hostId != null && hostId == localParticipantId
@@ -125,6 +123,7 @@ class MultiplayerRoomViewModel : ViewModel() {
         transport?.stop()
         transport = null
         localParticipantId = null
+        hostId = null
         participants.clear()
         votes.clear()
         isRevealed = false
@@ -217,6 +216,7 @@ class MultiplayerRoomViewModel : ViewModel() {
     private fun wire(transport: SessionTransport) {
         transport.onPeerConnected = { id, nickname -> handlePeerConnected(id, nickname) }
         transport.onPeerDisconnected = { id -> handlePeerDisconnected(id) }
+        transport.onHostChanged = { id -> hostId = id }
         transport.onReceive = { message, senderId -> handle(message, senderId) }
         transport.onLocalParticipantReady = { id -> handleLocalParticipantReady(id) }
         transport.onConnected = { handleConnected() }

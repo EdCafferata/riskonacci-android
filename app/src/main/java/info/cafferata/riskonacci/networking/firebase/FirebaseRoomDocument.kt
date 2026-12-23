@@ -19,6 +19,10 @@ data class FirebaseRoomDocument(
     @get:PropertyName("hostID") @set:PropertyName("hostID")
     var hostId: String = "",
 
+    /** Never changes. Missing in rooms made by app versions before 1.0.1 (iOS) / 1.0.5 (Android). */
+    @get:PropertyName("creatorID") @set:PropertyName("creatorID")
+    var creatorId: String? = null,
+
     var hostHeartbeatAt: Date = Date(),
 
     var deckRaw: String = "",

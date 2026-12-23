@@ -32,13 +32,12 @@ import java.util.Date
  * to broadcast "I'm still here" (`lastSeen`/`hostHeartbeatAt`), not to
  * fetch anything.
  *
- * Host election is the lexicographically smallest participant ID among
- * the currently-active roster, computed independently on each device so
- * it can decide for itself when to (re)claim write ownership of the room
- * document after the original host disappears. Firestore's security
- * rules (see the repo README) let *any* current participant write the
- * room document, so host migration works without needing a
- * creator-only-write workaround.
+ * The room's creator is host for as long as they are present. While they
+ * are away, it's the lexicographically smallest participant ID among the
+ * active roster. Every device computes this independently ([hostId]), and
+ * the iOS app must use exactly the same rule. Firestore's security rules
+ * (see the repo README) let *any* current participant write the room
+ * document, so taking over needs no handoff.
  */
 class FirebaseSessionTransport : SessionTransport {
     companion object {
@@ -61,6 +60,8 @@ class FirebaseSessionTransport : SessionTransport {
     private var hasReceivedInitialRoster = false
     private var hasSignaledConnected = false
     private val activeParticipants = mutableMapOf<String, Date>()
+    private var creatorId: String? = null
+    private var publishedHostId: String? = null
     private var knownDeckRaw: String? = null
     private var knownTwoRoundsEnabled: Boolean? = null
     private var knownEpoch: Int? = null
@@ -75,13 +76,19 @@ class FirebaseSessionTransport : SessionTransport {
     override var onConnected: (() -> Unit)? = null
     override var onConnectFailed: ((ConnectFailure) -> Unit)? = null
     override var onVotesChanged: ((Map<String, VoteState>) -> Unit)? = null
+    override var onHostChanged: ((String) -> Unit)? = null
 
-    /** Gated on `hasReceivedInitialRoster` so a just-joined device doesn't
-     * briefly see only itself and wrongly conclude it's the sole (and
-     * therefore host) participant before the first roster snapshot
-     * arrives. */
-    private val computedLocalIsHost: Boolean
-        get() = hasReceivedInitialRoster && activeParticipants.keys.minOrNull() == localParticipantId
+    /** Null until both the roster and the room have arrived, so a just-joined
+     * device doesn't briefly conclude it's host because it sees only itself
+     * or doesn't know the creator yet. */
+    private val hostId: String?
+        get() = when {
+            !hasReceivedInitialRoster || knownEpoch == null -> null
+            creatorId in activeParticipants -> creatorId
+            else -> activeParticipants.keys.minOrNull()
+        }
+
+    private val computedLocalIsHost: Boolean get() = hostId == localParticipantId
 
     private val roomRef: DocumentReference get() = db.collection(FirebaseRoomDocument.COLLECTION).document(roomId)
 
@@ -93,7 +100,7 @@ class FirebaseSessionTransport : SessionTransport {
         localNickname = nickname
         scope.launch {
             if (!ensureSignedIn()) return@launch
-            val room = FirebaseRoomDocument(hostId = localParticipantId, deckRaw = Deck.RISK.rawValue, twoRoundsEnabled = true)
+            val room = FirebaseRoomDocument(hostId = localParticipantId, creatorId = localParticipantId, deckRaw = Deck.RISK.rawValue, twoRoundsEnabled = true)
             if (runCatching { roomRef.set(room).await() }.isFailure) return@launch fail(ConnectFailure.NO_CONNECTION)
             enterRoom()
         }
@@ -253,6 +260,8 @@ class FirebaseSessionTransport : SessionTransport {
 
     private fun handleRoomUpdate(room: FirebaseRoomDocument) {
         if (isStopped) return
+        // Older app versions rewrite the room without this field: keep what we know.
+        creatorId = room.creatorId ?: creatorId
         if (knownDeckRaw != room.deckRaw) {
             knownDeckRaw = room.deckRaw
             Deck.fromRawValue(room.deckRaw)?.let { onReceive?.invoke(SessionMessage.DeckChanged(it), room.hostId) }
@@ -273,6 +282,7 @@ class FirebaseSessionTransport : SessionTransport {
                 onReceive?.invoke(SessionMessage.Reveal, room.hostId)
             }
         }
+        publishHost()
         signalConnectedIfReady()
     }
 
@@ -305,7 +315,15 @@ class FirebaseSessionTransport : SessionTransport {
             activeParticipants[id] = value.first
         }
         publishVotes()
+        publishHost()
         signalConnectedIfReady()
+    }
+
+    private fun publishHost() {
+        val id = hostId
+        if (id == null || id == publishedHostId) return
+        publishedHostId = id
+        onHostChanged?.invoke(id)
     }
 
     /** Needs both: without the roster there is no host, without the room's

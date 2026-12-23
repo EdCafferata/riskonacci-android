@@ -33,6 +33,9 @@ interface SessionTransport {
      * set, so late joiners, reconnects and withdrawn votes all converge. */
     var onVotesChanged: ((Map<String, VoteState>) -> Unit)?
 
+    /** Who controls the room now. Fires before [onConnected] and on every change. */
+    var onHostChanged: ((String) -> Unit)?
+
     /** Stable id for the local device's own participant. */
     val localParticipantId: String
 
