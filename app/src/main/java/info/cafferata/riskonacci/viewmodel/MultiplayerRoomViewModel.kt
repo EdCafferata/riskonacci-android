@@ -7,9 +7,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import info.cafferata.riskonacci.model.Deck
 import info.cafferata.riskonacci.model.PokerCard
 import info.cafferata.riskonacci.model.RiskAxis
@@ -20,6 +17,9 @@ import info.cafferata.riskonacci.networking.SessionMessage
 import info.cafferata.riskonacci.networking.SessionParticipant
 import info.cafferata.riskonacci.networking.SessionTransport
 import info.cafferata.riskonacci.networking.firebase.FirebaseSessionTransport
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Likelihood and Impact are tracked separately — a participant's Impact
  * pick must not overwrite their Likelihood pick, since the combined

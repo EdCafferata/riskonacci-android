@@ -1,7 +1,7 @@
 package info.cafferata.riskonacci.model
 
-import androidx.compose.ui.graphics.Color
 import android.graphics.Color as AndroidColor
+import androidx.compose.ui.graphics.Color
 
 /**
  * A green→red gradient with fixed saturation/brightness, so every level
